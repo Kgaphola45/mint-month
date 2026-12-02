@@ -468,7 +468,7 @@ export function LandingPage() {
               <div className="p-6 sm:p-7 rounded-[26px] bg-[#FBF6EF] border border-[#0D0D0C]/[0.08] space-y-5">
                 <div className="flex items-center justify-between text-xs text-[#0D0D0C]/60 pb-3 border-b border-[#0D0D0C]/[0.06]">
                   <span>Baseline Runway: <strong>14 days to payday</strong></span>
-                  <span>Buffer: <strong>R{baselineSafePool.toLocaleString()}</strong></span>
+                  <span>Buffer: <strong>R{baselineSafePool.toLocaleString("en-ZA")}</strong></span>
                 </div>
 
                 {/* Input Field */}
@@ -521,7 +521,7 @@ export function LandingPage() {
 
                   <p className="text-xs text-[#0D0D0C]/75 mt-1 leading-snug">
                     {isAffordable
-                      ? `Buying this for R${demoAmount.toLocaleString()} reduces your daily allowance from R${Math.round(baselineDaily)}/day → R${Math.round(simulatedDaily)}/day for the remaining 14 days.`
+                      ? `Buying this for R${demoAmount.toLocaleString("en-ZA")} reduces your daily allowance from R${Math.round(baselineDaily)}/day → R${Math.round(simulatedDaily)}/day for the remaining 14 days.`
                       : `This purchase would leave R0 discretionary cash until payday.`}
                   </p>
                 </div>
