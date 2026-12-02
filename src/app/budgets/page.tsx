@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import confetti from "canvas-confetti";
 import {
   Check,
@@ -10,16 +10,27 @@ import {
   Edit3,
   Columns3,
   LayoutGrid,
+  History,
+  RotateCcw,
 } from "lucide-react";
 import { useExpenseStore } from "@/store/useExpenseStore";
-import { formatCurrency, formatMonthYear, getBudgetStatus } from "@/lib/utils";
+import {
+  formatCurrency,
+  formatMonthYear,
+  getBudgetStatus,
+  getCurrentMonthStr,
+} from "@/lib/utils";
 import { CategoryIcon } from "@/components/category-icon";
 import { DebtTracker } from "@/components/debt-tracker";
 import { SortedBoard } from "@/components/sorted-board";
+import { MonthPicker } from "@/components/month-picker";
 
 export default function BudgetsPage() {
   const {
     selectedMonth,
+    setSelectedMonth,
+    expenses,
+    budgets,
     getMonthSummary,
     getCategorySpending,
     currency,
@@ -30,6 +41,28 @@ export default function BudgetsPage() {
 
   const [appliedNotice, setAppliedNotice] = useState(false);
   const [viewMode, setViewMode] = useState<"board" | "grid">("board");
+
+  const currentMonthStr = getCurrentMonthStr();
+  const isViewingDifferentMonth = selectedMonth !== currentMonthStr;
+
+  // Find previous months that still have unsorted transactions so the user can jump straight to them
+  const previousMonthsWithUnsorted = useMemo(() => {
+    const monthTotals = new Map<string, number>();
+    for (const exp of expenses) {
+      if (!exp.date || exp.date.length < 7) continue;
+      const m = exp.date.slice(0, 7);
+      if (m < currentMonthStr) {
+        const budget = budgets.find((b) => b.month === m);
+        const isSorted = Boolean(budget?.sortedTransactions?.includes(exp.id));
+        if (!isSorted) {
+          monthTotals.set(m, (monthTotals.get(m) || 0) + 1);
+        }
+      }
+    }
+    return Array.from(monthTotals.entries())
+      .map(([month, unsortedCount]) => ({ month, unsortedCount }))
+      .sort((a, b) => b.month.localeCompare(a.month));
+  }, [expenses, budgets, currentMonthStr]);
 
   const summary = getMonthSummary(selectedMonth);
   const categoryStats = getCategorySpending(selectedMonth);
@@ -66,9 +99,9 @@ export default function BudgetsPage() {
   return (
     <div className="w-full px-4 sm:px-6 lg:px-8 xl:px-10 2xl:px-12 py-8 sm:py-10 space-y-8">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-6 border-b border-[#0D0D0C]/[0.08]">
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 pb-6 border-b border-[#0D0D0C]/[0.08]">
         <div>
-          <h1 className="text-3xl sm:text-4xl font-medium tracking-tight text-[#0D0D0C] flex items-center gap-3">
+          <h1 className="text-3xl sm:text-4xl font-medium tracking-tight text-[#0D0D0C] flex items-center gap-3 flex-wrap">
             <span>Budget Tracker</span>
             <span className="text-xs font-normal px-3 py-1 rounded-full border border-[#0D0D0C]/[0.1] bg-[#FFFDFA] text-[#0D0D0C]">
               Rands Only (ZAR)
@@ -80,6 +113,21 @@ export default function BudgetsPage() {
         </div>
 
         <div className="flex items-center gap-2.5 flex-wrap">
+          {/* Direct Month Switcher for navigating to previous/future months */}
+          <MonthPicker />
+
+          {isViewingDifferentMonth && (
+            <button
+              type="button"
+              onClick={() => setSelectedMonth(currentMonthStr)}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-full border border-[#0D0D0C]/20 bg-[#FBF6EF] hover:bg-[#0D0D0C] hover:text-[#FFFDFA] text-[#0D0D0C] text-xs font-medium transition-all active:scale-95"
+              title={`Return to ${formatMonthYear(currentMonthStr)}`}
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Back to {formatMonthYear(currentMonthStr)}</span>
+            </button>
+          )}
+
           <button
             onClick={handleApplyToAllMonths}
             className="flex items-center gap-2 px-4 py-2.5 rounded-full border border-[#0D0D0C]/20 hover:border-[#0D0D0C] text-[#0D0D0C] hover:bg-[#0D0D0C] hover:text-[#FFFDFA] text-xs font-medium transition-all active:scale-95 shadow-sm"
@@ -98,6 +146,54 @@ export default function BudgetsPage() {
           </button>
         </div>
       </div>
+
+      {/* Quick jump to previous months that still have unsorted items */}
+      {previousMonthsWithUnsorted.length > 0 && (
+        <div className="p-4 rounded-[20px] bg-[#FFFDFA] border border-[#0D0D0C]/[0.08] shadow-[0_4px_16px_rgba(0,0,0,0.03)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-full bg-[#FBF6EF] border border-[#0D0D0C]/[0.1] flex items-center justify-center shrink-0 text-[#0D0D0C]">
+              <History className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-xs font-medium text-[#0D0D0C]">
+                Previous months with items to sort
+              </p>
+              <p className="text-[11px] text-[#0D0D0C]/56">
+                Jump back to any earlier month to finish sorting unsettled transactions
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            {previousMonthsWithUnsorted.slice(0, 6).map(({ month, unsortedCount }) => {
+              const isSelected = month === selectedMonth;
+              return (
+                <button
+                  key={month}
+                  type="button"
+                  onClick={() => setSelectedMonth(month)}
+                  className={`px-3 py-1.5 rounded-full text-xs font-medium transition-all active:scale-95 flex items-center gap-1.5 ${
+                    isSelected
+                      ? "bg-[#0D0D0C] text-[#FFFDFA] shadow-sm"
+                      : "bg-[#FBF6EF] border border-[#0D0D0C]/[0.12] text-[#0D0D0C] hover:border-[#0D0D0C]"
+                  }`}
+                >
+                  <span>{formatMonthYear(month)}</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded-full text-[10px] ${
+                      isSelected
+                        ? "bg-white/20 text-[#FFFDFA]"
+                        : "bg-[#0D0D0C]/[0.08] text-[#0D0D0C]/70"
+                    }`}
+                  >
+                    {unsortedCount}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {appliedNotice && (
         <div className="p-4 rounded-[20px] bg-[#FFFDFA] border border-[#0D0D0C]/[0.15] text-[#0D0D0C] text-xs font-medium flex items-center gap-2.5 shadow-sm">

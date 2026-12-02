@@ -128,8 +128,8 @@ export function Header() {
               5. Black primary Add Expense pill
               6. Mobile hamburger toggle */}
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-            {/* 1. Compact Month Switcher (hidden on extra small screens, visible in drawer) */}
-            <div className="hidden xs:block">
+            {/* 1. Compact Month Switcher (hidden on mobile, visible in drawer) */}
+            <div className="hidden sm:block">
               <MonthPicker />
             </div>
 

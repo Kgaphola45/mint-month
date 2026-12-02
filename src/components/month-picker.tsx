@@ -17,6 +17,8 @@ export function MonthPicker() {
     goToPreviousMonth,
     goToNextMonth,
     getExpensesForMonth,
+    expenses,
+    budgets,
   } = useExpenseStore();
 
   const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -54,13 +56,25 @@ export function MonthPicker() {
     });
   };
 
-  // Quick jump: past 12 months + next 3 months
-  const quickMonths: string[] = [];
+  // Quick jump: past 12 months + next 3 months + any historical months with data
+  const monthSet = new Set<string>();
   const baseDate = new Date();
   for (let i = -12; i <= 3; i++) {
     const d = addMonths(baseDate, i);
-    quickMonths.push(format(d, "yyyy-MM"));
+    monthSet.add(format(d, "yyyy-MM"));
   }
+  monthSet.add(selectedMonth);
+  for (const exp of expenses) {
+    if (exp.date && exp.date.length >= 7) {
+      monthSet.add(exp.date.slice(0, 7));
+    }
+  }
+  for (const b of budgets) {
+    if (b.month && b.month.length === 7) {
+      monthSet.add(b.month);
+    }
+  }
+  const quickMonths = Array.from(monthSet).sort().reverse();
 
   return (
     <div className="relative flex items-center gap-1 sm:gap-1.5 shrink-0">
