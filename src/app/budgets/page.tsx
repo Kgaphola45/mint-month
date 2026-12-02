@@ -31,6 +31,7 @@ export default function BudgetsPage() {
     setSelectedMonth,
     expenses,
     budgets,
+    isTransactionSorted,
     getMonthSummary,
     getCategorySpending,
     currency,
@@ -52,9 +53,7 @@ export default function BudgetsPage() {
       if (!exp.date || exp.date.length < 7) continue;
       const m = exp.date.slice(0, 7);
       if (m < currentMonthStr) {
-        const budget = budgets.find((b) => b.month === m);
-        const isSorted = Boolean(budget?.sortedTransactions?.includes(exp.id));
-        if (!isSorted) {
+        if (!isTransactionSorted(m, exp.id)) {
           monthTotals.set(m, (monthTotals.get(m) || 0) + 1);
         }
       }
@@ -62,7 +61,7 @@ export default function BudgetsPage() {
     return Array.from(monthTotals.entries())
       .map(([month, unsortedCount]) => ({ month, unsortedCount }))
       .sort((a, b) => b.month.localeCompare(a.month));
-  }, [expenses, budgets, currentMonthStr]);
+  }, [expenses, budgets, currentMonthStr, isTransactionSorted]);
 
   const summary = getMonthSummary(selectedMonth);
   const categoryStats = getCategorySpending(selectedMonth);

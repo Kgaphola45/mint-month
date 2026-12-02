@@ -55,6 +55,7 @@ import {
   updateSupabaseUserProfile,
   fetchSupabaseUserPreferences,
   upsertSupabaseUserPreferences,
+  toDeterministicUUID,
 } from "@/lib/supabase-sync";
 import { isSupabaseConfigured } from "@/lib/supabase/client";
 
@@ -66,6 +67,36 @@ function safeUUID(): string {
     const r = (Math.random() * 16) | 0;
     const v = c === "x" ? r : (r & 0x3) | 0x8;
     return v.toString(16);
+  });
+}
+
+function normalizeRecurringNote(note: string): string {
+  return (note || "").replace(/\s*\(Recurring\)\s*$/i, "").trim().toLowerCase();
+}
+
+function deduplicateExpenses(expenses: Expense[]): Expense[] {
+  const byId = new Map<string, Expense>();
+  for (const exp of expenses) {
+    const normalizedId = toDeterministicUUID(exp.id);
+    const existing = byId.get(normalizedId);
+    if (!existing) {
+      byId.set(normalizedId, { ...exp, id: normalizedId });
+    } else if (exp.id === normalizedId && existing.id !== normalizedId) {
+      byId.set(normalizedId, { ...exp, id: normalizedId });
+    }
+  }
+  return Array.from(byId.values()).sort(
+    (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
+  );
+}
+
+function normalizeBudgetSortedIds(budgets: Budget[]): Budget[] {
+  return budgets.map((b) => {
+    if (!b.sortedTransactions || b.sortedTransactions.length === 0) return b;
+    const normalized = Array.from(
+      new Set(b.sortedTransactions.map((id) => toDeterministicUUID(id)))
+    );
+    return { ...b, sortedTransactions: normalized };
   });
 }
 
@@ -280,19 +311,24 @@ export const useExpenseStore = create<ExpenseStore>((set, get) => ({
     storage.ensureInitialized();
     const currentUser = storage.getCurrentUser();
     const users = storage.getUsers();
-    const expenses = storage.getExpenses();
-    // Non-destructive reconciliation with IndexedDB cache
+    const rawExpenses = storage.getExpenses();
+    const expenses = deduplicateExpenses(rawExpenses);
+    // Non-destructive reconciliation with IndexedDB cache (deduplicated)
     getCachedTransactions().then((cached) => {
       const current = get().expenses;
-      if (cached && cached.length > current.length) {
-        set({ expenses: cached });
-        storage.saveExpenses(cached);
+      const dedupedCached = cached && cached.length > 0 ? deduplicateExpenses(cached) : [];
+      if (dedupedCached.length > current.length) {
+        const merged = deduplicateExpenses([...current, ...dedupedCached]);
+        set({ expenses: merged });
+        storage.saveExpenses(merged);
+        saveCachedTransactions(merged).catch(() => {});
       } else if (current.length > 0) {
         saveCachedTransactions(current).catch(() => {});
       }
     }).catch(console.error);
     const categories = storage.getCategories();
-    const budgets = storage.getBudgets();
+    const rawBudgets = storage.getBudgets();
+    const budgets = normalizeBudgetSortedIds(rawBudgets);
     const recurringBudgets = storage.getRecurringBudgets();
     const clearedRecurring = storage.getClearedRecurring();
     const debts = storage.getDebts();
@@ -303,7 +339,7 @@ export const useExpenseStore = create<ExpenseStore>((set, get) => ({
     const paydayDay = storage.getPaydayDay();
     const currency = storage.getCurrency() || "ZAR";
 
-    // Auto-propagate recurring expenses to selected or future months if needed
+    // Auto-propagate recurring expenses to current month using deterministic UUIDs
     const currentMonth = getCurrentMonthStr();
     let updatedExpenses = [...expenses];
     const recurringExpenses = expenses.filter((e) => e.isRecurring);
@@ -313,20 +349,24 @@ export const useExpenseStore = create<ExpenseStore>((set, get) => ({
       if (recMonth < currentMonth) {
         const dayOfMonth = rec.date.slice(8, 10);
         const projectedDate = `${currentMonth}-${dayOfMonth}`;
+        const projectedId = toDeterministicUUID(`rec-${rec.id}-${currentMonth}`);
+        const recBaseNote = normalizeRecurringNote(rec.note);
         const alreadyExists = updatedExpenses.some(
           (e) =>
-            e.date.startsWith(currentMonth) &&
-            e.categoryId === rec.categoryId &&
-            e.note === rec.note &&
-            e.amount === rec.amount
+            e.id === projectedId ||
+            (e.date.startsWith(currentMonth) &&
+              e.categoryId === rec.categoryId &&
+              normalizeRecurringNote(e.note) === recBaseNote &&
+              e.amount === rec.amount)
         );
 
         if (!alreadyExists) {
+          const cleanNote = rec.note.replace(/\s*\(Recurring\)\s*$/i, "").trim();
           updatedExpenses.push({
-            id: `rec-${rec.id}-${currentMonth}`,
+            id: projectedId,
             amount: rec.amount,
             categoryId: rec.categoryId,
-            note: `${rec.note} (Recurring)`,
+            note: `${cleanNote} (Recurring)`,
             date: projectedDate,
             paymentMethod: rec.paymentMethod,
             isRecurring: true,
@@ -335,8 +375,15 @@ export const useExpenseStore = create<ExpenseStore>((set, get) => ({
       }
     }
 
-    if (updatedExpenses.length !== expenses.length) {
+    updatedExpenses = deduplicateExpenses(updatedExpenses);
+    if (
+      updatedExpenses.length !== rawExpenses.length ||
+      updatedExpenses.some((e, i) => e.id !== rawExpenses[i]?.id)
+    ) {
       storage.saveExpenses(updatedExpenses);
+    }
+    if (JSON.stringify(budgets) !== JSON.stringify(rawBudgets)) {
+      storage.saveBudgets(budgets);
     }
 
     set({
@@ -476,34 +523,45 @@ export const useExpenseStore = create<ExpenseStore>((set, get) => ({
       const localLifeGoals =
         cur.lifeGoals.length > 0 ? cur.lifeGoals : storage.getLifeGoals();
 
-      // 1. NON-DESTRUCTIVE TRANSACTIONS MERGE
+      // 1. NON-DESTRUCTIVE TRANSACTIONS MERGE (normalized to deterministic UUIDs to prevent rec-... / UUID duplicates)
       const txMap = new Map<string, Expense>();
       for (const e of localExpenses) {
-        txMap.set(e.id, e);
+        const normId = toDeterministicUUID(e.id);
+        txMap.set(normId, { ...e, id: normId });
       }
       for (const r of (remoteTxs || [])) {
-        txMap.set(r.id, r);
+        const normId = toDeterministicUUID(r.id);
+        txMap.set(normId, { ...r, id: normId });
       }
       const mergedExpenses = Array.from(txMap.values()).sort(
         (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
       );
 
       // Auto-upload any local expenses that don't yet exist in Supabase
-      const remoteTxIds = new Set((remoteTxs || []).map((r) => r.id));
-      const localOnlyTxs = localExpenses.filter((e) => !remoteTxIds.has(e.id));
+      const remoteTxIds = new Set((remoteTxs || []).map((r) => toDeterministicUUID(r.id)));
+      const localOnlyTxs = localExpenses
+        .map((e) => ({ ...e, id: toDeterministicUUID(e.id) }))
+        .filter((e) => !remoteTxIds.has(e.id));
       if (localOnlyTxs.length > 0) {
         Promise.all(localOnlyTxs.map((e) => insertSupabaseTransaction(e, targetUserId))).catch(console.error);
       }
 
-      // 2. NON-DESTRUCTIVE BUDGETS MERGE
+      // 2. NON-DESTRUCTIVE BUDGETS MERGE (normalize sortedTransactions IDs to match deterministic UUIDs)
       const bgMap = new Map<string, Budget>();
-      for (const b of localBudgets) {
+      for (const b of normalizeBudgetSortedIds(localBudgets)) {
         bgMap.set(b.month, b);
       }
+      const budgetsNeedingRemoteCleanup: Budget[] = [];
       for (const r of (remoteBgs || [])) {
+        const hadLegacySortedIds = (r.sortedTransactions || []).some(
+          (id) => toDeterministicUUID(id) !== id
+        );
+        const normalizedRemoteSorted = (r.sortedTransactions || []).map((id) =>
+          toDeterministicUUID(id)
+        );
         const local = bgMap.get(r.month);
         if (local) {
-          bgMap.set(r.month, {
+          const mergedBudget: Budget = {
             month: r.month,
             total: r.total > 0 ? r.total : local.total,
             categories: { ...local.categories, ...r.categories },
@@ -511,23 +569,37 @@ export const useExpenseStore = create<ExpenseStore>((set, get) => ({
               new Set([...(local.sortedCategories || []), ...(r.sortedCategories || [])])
             ),
             sortedTransactions: Array.from(
-              new Set([...(local.sortedTransactions || []), ...(r.sortedTransactions || [])])
+              new Set([...(local.sortedTransactions || []), ...normalizedRemoteSorted])
             ),
             recurringCategories: Array.from(
               new Set([...(local.recurringCategories || []), ...(r.recurringCategories || [])])
             ),
             isTotalSorted: r.isTotalSorted !== undefined ? r.isTotalSorted : local.isTotalSorted,
-          });
+          };
+          bgMap.set(r.month, mergedBudget);
+          if (hadLegacySortedIds) {
+            budgetsNeedingRemoteCleanup.push(mergedBudget);
+          }
         } else {
-          bgMap.set(r.month, r);
+          const normalizedRemote: Budget = {
+            ...r,
+            sortedTransactions: Array.from(new Set(normalizedRemoteSorted)),
+          };
+          bgMap.set(r.month, normalizedRemote);
+          if (hadLegacySortedIds) {
+            budgetsNeedingRemoteCleanup.push(normalizedRemote);
+          }
         }
       }
       const mergedBudgets = Array.from(bgMap.values());
 
       const remoteBgMonths = new Set((remoteBgs || []).map((r) => r.month));
-      const localOnlyBgs = localBudgets.filter((b) => !remoteBgMonths.has(b.month));
-      if (localOnlyBgs.length > 0) {
-        Promise.all(localOnlyBgs.map((b) => upsertSupabaseBudget(b, targetUserId))).catch(console.error);
+      const localOnlyBgs = normalizeBudgetSortedIds(localBudgets).filter(
+        (b) => !remoteBgMonths.has(b.month)
+      );
+      const budgetsToSync = [...localOnlyBgs, ...budgetsNeedingRemoteCleanup];
+      if (budgetsToSync.length > 0) {
+        Promise.all(budgetsToSync.map((b) => upsertSupabaseBudget(b, targetUserId))).catch(console.error);
       }
 
       // 3. NON-DESTRUCTIVE DEBTS MERGE
@@ -1741,13 +1813,17 @@ export const useExpenseStore = create<ExpenseStore>((set, get) => ({
   setTransactionsSorted: (month: string, transactionIds: string[], isSorted: boolean) => {
     const currentBudgets = get().budgets;
     const existing = currentBudgets.find((b) => b.month === month);
-    const sortedTransactions = new Set(existing?.sortedTransactions || []);
+    const sortedTransactions = new Set(
+      (existing?.sortedTransactions || []).map((id) => toDeterministicUUID(id))
+    );
 
     for (const transactionId of transactionIds) {
+      const normalizedId = toDeterministicUUID(transactionId);
       if (isSorted) {
-        sortedTransactions.add(transactionId);
+        sortedTransactions.add(normalizedId);
       } else {
         sortedTransactions.delete(transactionId);
+        sortedTransactions.delete(normalizedId);
       }
     }
 
@@ -1776,7 +1852,11 @@ export const useExpenseStore = create<ExpenseStore>((set, get) => ({
 
   isTransactionSorted: (month: string, transactionId: string) => {
     const budget = get().budgets.find((b) => b.month === month);
-    return Boolean(budget?.sortedTransactions?.includes(transactionId));
+    if (!budget?.sortedTransactions?.length) return false;
+    const normalizedId = toDeterministicUUID(transactionId);
+    return budget.sortedTransactions.some(
+      (id) => id === transactionId || toDeterministicUUID(id) === normalizedId
+    );
   },
 
   // Toggle whether an item / category budget appears in every month's budget
@@ -2040,8 +2120,12 @@ export const useExpenseStore = create<ExpenseStore>((set, get) => ({
     const remaining = totalBudget > 0 ? totalBudget - totalSpent : 0;
     const percentageUsed = totalBudget > 0 ? Math.round((totalSpent / totalBudget) * 100) : 0;
 
-    const sortedTransactions = new Set(budget?.sortedTransactions || []);
-    const sortedCount = monthExpenses.filter((expense) => sortedTransactions.has(expense.id)).length;
+    const sortedTransactions = new Set(
+      (budget?.sortedTransactions || []).map((id) => toDeterministicUUID(id))
+    );
+    const sortedCount = monthExpenses.filter((expense) =>
+      sortedTransactions.has(toDeterministicUUID(expense.id))
+    ).length;
     const budgetCategoryKeys = Object.keys(catBudgets).filter((key) => catBudgets[key] > 0);
 
     const recurringCategories = budget?.recurringCategories || Object.keys(get().recurringBudgets || {});
